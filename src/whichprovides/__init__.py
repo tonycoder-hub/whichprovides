@@ -6,6 +6,7 @@ functionality across many package managers.
 """
 
 import dataclasses
+import os
 import pathlib
 import re
 import shutil
@@ -312,25 +313,36 @@ def whichprovides(filepath: typing.Union[str, list[str]]) -> dict[str, ProvidedB
     else:
         filepaths = filepath
 
-    # Link between the original path to the resolved
-    # path and then allocate a structure for results.
-    resolved_filepaths = {
-        str(pathlib.Path(filepath).resolve()): filepath for filepath in filepaths
+    # Package databases can list a file under a symlinked directory, for
+    # example "/lib" -> "/usr/lib" on usrmerge systems. Look up each path as
+    # given first and only then by the path that it resolves to.
+    candidates = {
+        filepath: list(
+            dict.fromkeys(
+                [os.path.abspath(filepath), str(pathlib.Path(filepath).resolve())]
+            )
+        )
+        for filepath in filepaths
     }
     filepath_provided_by: dict[str, ProvidedBy] = {}
     for package_provider in _package_providers():
-        remaining = set(resolved_filepaths) - set(filepath_provided_by)
-        if not remaining:
+        if filepath_provided_by.keys() >= candidates.keys():
             break
         if not package_provider.is_available():
             continue
-        results = package_provider.whichprovides(remaining)
-        filepath_provided_by.update(results)
+        for attempt in range(2):
+            # Link between the path to look up and the original paths.
+            lookups: dict[str, list[str]] = {}
+            for filepath, paths in candidates.items():
+                if filepath not in filepath_provided_by and attempt < len(paths):
+                    lookups.setdefault(paths[attempt], []).append(filepath)
+            if not lookups:
+                break
+            for path, value in package_provider.whichprovides(set(lookups)).items():
+                for filepath in lookups.get(path, ()):
+                    filepath_provided_by[filepath] = value
 
-    return {
-        resolved_filepaths[filepath]: value
-        for filepath, value in filepath_provided_by.items()
-    }
+    return filepath_provided_by
 
 
 def _main():
